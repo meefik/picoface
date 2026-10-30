@@ -2,17 +2,17 @@
  * Configuration options for the face detection algorithm.
  */
 export interface PicoFaceOptions {
-  /** Step size for moving the detection window, as a percentage of its current size (default: 0.1). */
+  /** Step size for moving the detection window, as a fraction of its current size; must be > 0 (default: 0.1). */
   shiftfactor?: number;
-  /** Factor by which to resize the detection window for multiscale processing (default: 1.1). */
+  /** Factor by which the detection window shrinks at each scale level; must be > 1 (default: 1.1). */
   scalefactor?: number;
-  /** Minimum face size as a percentage of the image dimensions (default: 0.1). */
+  /** Minimum face size as a fraction of sqrt(width * height) of the image (default: 0.1). */
   initialsize?: number;
-  /** Overlap threshold used to suppress redundant detections (default: 0.2). */
+  /** Overlap ratio (intersection over the smaller detection's area) above which detections are merged (default: 0.2). */
   threshold?: number;
-  /** Number of previous frames to keep in memory for tracking (default: 1). */
+  /** Number of frames whose detections are merged to smooth results; integer >= 1 (default: 1). */
   memory?: number;
-  /** Rotation angles in degrees to test during detection (default: [0]). */
+  /** Rotation angles in degrees to test; rounded and normalized to [0, 360) (default: [0]). */
   rotation?: number[];
 }
 
@@ -20,38 +20,47 @@ export interface PicoFaceOptions {
  * Represents a single face detection result.
  */
 export interface PicoFaceDetection {
-  /** Row coordinate of the detection center. */
+  /** Row (Y) coordinate of the detection center. */
   r: number;
-  /** Column coordinate of the detection center. */
+  /** Column (X) coordinate of the detection center. */
   c: number;
   /** Size of the detected face. */
   s: number;
-  /** Confidence quality score of the detection. */
+  /** Quality score: the sum of the scores of all merged detections (higher is better). */
   q: number;
-  /** Rotation angle in degrees at which the face was detected. */
+  /** Rotation angle in degrees, in [0, 360), at which the best detection was found. */
   a: number;
+}
+
+/**
+ * An asynchronous face detector backed by a Web Worker.
+ */
+export interface PicoFaceDetector {
+  /**
+   * Detects faces in the image. Calls can overlap; results are returned in call order.
+   * The promise rejects if detection fails or the detector has been terminated.
+   */
+  (image: ImageData): Promise<PicoFaceDetection[]>;
+  /** Stops the worker, releases its resources and rejects pending detections. */
+  terminate(): void;
 }
 
 /**
  * Creates a face detector function using the provided classification cascade and options.
  *
- * @param cascade The classification cascade represented as an array of numbers.
+ * @param cascade The classification cascade (e.g. the ArrayBuffer of `classifier.dat`).
  * @param options Optional algorithm configuration.
- * @param options.shiftfactor Step size for moving the detection window, as a percentage of its current size (default: 0.1).
- * @param options.scalefactor Factor by which to resize the detection window for multiscale processing (default: 1.1).
- * @param options.initialsize Minimum size of a face as a percentage of the image area (default: 0.1).
- * @param options.threshold Overlap threshold for detections (default: 0.2).
- * @param options.memory Number of images to keep in memory for detection (default: 1).
- * @param options.rotation Array of rotation angles in degrees to apply during detection (default: [0]).
  * @returns A detector function that takes an ImageData object and returns a Promise resolving to an array of PicoFaceDetection objects.
+ * @throws {RangeError} If an option is out of range.
  *
  * @example
  * ```javascript
  * const detector = PicoFace(cascade, { rotation: [0, 30, 330] });
  * const detections = await detector(imageData);
+ * detector.terminate();
  * ```
  */
 export default function PicoFace(
-  cascade: number[],
+  cascade: ArrayBuffer | ArrayLike<number>,
   options?: PicoFaceOptions,
-): (image: ImageData) => Promise<PicoFaceDetection[]>;
+): PicoFaceDetector;

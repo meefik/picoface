@@ -4,25 +4,37 @@
  * Reference: https://arxiv.org/abs/1305.4537
  * Source: https://github.com/meefik/picoface
  *
- * @param {number[]} cascade Classification cascade data.
+ * @param {ArrayBuffer|ArrayLike<number>} cascade Classification cascade data.
  * @param {Object} [options] Algorithm options.
  * @param {number} [options.shiftfactor=0.1] Step size as a fraction of window size.
- * @param {number} [options.scalefactor=1.1] Scale reduction factor per iteration.
- * @param {number} [options.initialsize=0.1] Minimum face size as a fraction of image area.
+ * @param {number} [options.scalefactor=1.1] Scale reduction factor per iteration (must be > 1).
+ * @param {number} [options.initialsize=0.1] Minimum face size as a fraction of sqrt(width * height).
  * @param {number} [options.threshold=0.2] Overlap threshold for clustering.
  * @param {number} [options.memory=1] Number of frames to keep in memory for smoothing.
  * @param {number[]} [options.rotation=[0]] Array of rotation angles (degrees).
  * @returns {function} Detector function.
  */
-function createDetector(cascade, options) {
+function createDetector(cascade, options = {}) {
   const {
     shiftfactor = 0.1,
     scalefactor = 1.1,
     initialsize = 0.1,
     threshold = 0.2,
     memory = 1,
-    rotation = [0],
   } = options;
+  if (!(shiftfactor > 0)) throw new RangeError("shiftfactor must be > 0");
+  if (!(scalefactor > 1)) throw new RangeError("scalefactor must be > 1");
+  if (!(initialsize >= 0)) throw new RangeError("initialsize must be >= 0");
+  if (!(Number.isInteger(memory) && memory >= 1)) {
+    throw new RangeError("memory must be an integer >= 1");
+  }
+  // normalize angles to integers in [0, 360) to index the sin/cos tables
+  const rotation = (options.rotation || [0]).map(
+    (a) => ((Math.round(a) % 360) + 360) % 360,
+  );
+  if (!rotation.length || rotation.some(isNaN)) {
+    throw new RangeError("rotation must be a non-empty array of numbers");
+  }
 
   const runCascade = unpackCascade(new Int8Array(cascade));
   const memoryUpdater = getMemoryUpdater(memory);
@@ -98,19 +110,22 @@ function createDetector(cascade, options) {
     /**
      * Runs the cascade classifier over the image at multiple scales and rotations.
      *
-     * @param {Uint8ClampedArray} pixels Grayscale image pixels.
+     * @param {Uint8Array} pixels Grayscale image pixels.
      * @param {number} width Image width.
      * @param {number} height Image height.
      * @returns {Array} Raw detection results.
      */
     function runCascade(pixels, width, height) {
       const detections = [];
-      const minsize = (initialsize * Math.sqrt(width * height)) | 0;
+      // a window smaller than 1px would never shrink further
+      const minsize = Math.max(1, (initialsize * Math.sqrt(width * height)) | 0);
       const nrotations = rotation.length;
       let s = Math.min(width, height) | 0;
       while (s >= minsize) {
         const step = (shiftfactor * s + 1) | 0;
-        const offset = (s / 2 + 1) | 0;
+        // largest sampling distance from the window center (rotated points
+        // can reach up to sqrt(2) * s / 2), used as the image border margin
+        let maxoff = 0;
         const angles = new Array(nrotations);
         for (let k = 0; k < nrotations; ++k) {
           // rotation angle
@@ -137,30 +152,35 @@ function createDetector(cascade, options) {
               offsets[baseNode + idx * 4 + 1] = (qsin * t0 + qcos * t1) >> 16;
               offsets[baseNode + idx * 4 + 2] = (qcos * t2 - qsin * t3) >> 16;
               offsets[baseNode + idx * 4 + 3] = (qsin * t2 + qcos * t3) >> 16;
+              for (let m = 0; m < 4; ++m) {
+                const off = offsets[baseNode + idx * 4 + m];
+                if (off > maxoff) maxoff = off;
+                else if (-off > maxoff) maxoff = -off;
+              }
             }
           }
           // store the offsets for this angle
           angles[k] = offsets;
         }
+        const offset = Math.max((s / 2 + 1) | 0, maxoff + 1);
         // slide the detection window over the image
         for (let r = offset; r < height - offset; r += step) {
           for (let c = offset; c < width - offset; c += step) {
-            const rr = r << 16; // r * 65536
-            const cc = c << 16; // c * 65536
             // evaluate the classifier for each rotation
             for (let k = 0; k < nrotations; ++k) {
               const a = rotation[k];
               const offsets = angles[k];
               let o = 0;
+              let passed = true;
               for (let i = 0; i < ntrees; ++i) {
                 let idx = 1;
                 const baseNode = i * pow2tdepth * 4;
                 for (let j = 0; j < tdepth; ++j) {
                   const offIndex = baseNode + idx * 4;
-                  const r1 = (rr >> 16) + offsets[offIndex + 0];
-                  const c1 = (cc >> 16) + offsets[offIndex + 1];
-                  const r2 = (rr >> 16) + offsets[offIndex + 2];
-                  const c2 = (cc >> 16) + offsets[offIndex + 3];
+                  const r1 = r + offsets[offIndex + 0];
+                  const c1 = c + offsets[offIndex + 1];
+                  const r2 = r + offsets[offIndex + 2];
+                  const c2 = c + offsets[offIndex + 3];
 
                   const p1 = pixels[r1 * width + c1] | 0;
                   const p2 = pixels[r2 * width + c2] | 0;
@@ -168,12 +188,13 @@ function createDetector(cascade, options) {
                 }
                 o += tpreds[pow2tdepth * (i - 1) + idx];
                 if (o <= thresh[i]) {
-                  o = 0;
+                  passed = false;
                   break;
                 }
               }
-              // check the detection score
-              if (o > 0) {
+              // check the detection score (thresholds can be negative,
+              // so a rejected window is tracked by a flag, not by o)
+              if (passed) {
                 const q = o - thresh[ntrees - 1];
                 if (q > 0) {
                   detections.push([r, c, s, q, a]);
@@ -191,11 +212,13 @@ function createDetector(cascade, options) {
   }
 
   /**
-   * Calculates intersection over union (IoU) for two detections.
+   * Calculates the overlap ratio of two detections: the intersection area
+   * divided by the area of the smaller detection (not IoU), so a small
+   * detection fully inside a larger one has an overlap of 1.
    *
    * @param {number[]} det1 First detection.
    * @param {number[]} det2 Second detection.
-   * @returns {number} IoU value.
+   * @returns {number} Overlap ratio in [0, 1].
    */
   function calcOverlap(det1, det2) {
     // unpack the position and size of each detection
@@ -221,7 +244,9 @@ function createDetector(cascade, options) {
    *
    * @param {number[][]} dets Array of detections.
    * @param {number} threshold Overlap threshold.
-   * @returns {{r: number, c: number, s: number, q: number, a: number}[]} Clustered detections.
+   * @returns {{r: number, c: number, s: number, q: number, a: number}[]} Clustered detections:
+   *   r, c, s are averaged over the cluster, q is the sum of its members' scores,
+   *   a is the angle of the best-scoring member.
    */
   function clusterDetections(dets, threshold) {
     // sort detections by their quality
@@ -297,56 +322,30 @@ function createDetector(cascade, options) {
    * Source: adapted from tracking.js — https://github.com/eduardolundgren/tracking.js
    *
    * @param {Uint8Array|Uint8ClampedArray|Array} pixels RGBA pixel array.
-   * @param {boolean} fillRGBA If true, fills all RGBA values with grayscale; otherwise, returns one value per pixel.
-   * @returns {Uint8ClampedArray} Grayscale pixel array.
+   * @returns {Uint8Array} Grayscale pixel array, one value per pixel.
    */
-  function grayscale(pixels, fillRGBA) {
-    /*
-      Performance result (rough EST. - image size, CPU arch. will affect):
-      https://jsperf.com/tracking-new-image-to-grayscale
-      Firefox v.60b:
-            fillRGBA  Gray only
-      Old      11       551     OPs/sec
-      New    3548      6487     OPs/sec
-      ---------------------------------
-              322.5x     11.8x  faster
-      Chrome v.67b:
-            fillRGBA  Gray only
-      Old     291       489     OPs/sec
-      New    6975      6635     OPs/sec
-      ---------------------------------
-              24.0x      13.6x  faster
-      - Ken Nilsen / epistemex
-    */
-
+  function grayscale(pixels) {
     const len = pixels.length >> 2;
-    const gray = fillRGBA ? new Uint32Array(len) : new Uint8Array(len);
-    const data32 = new Uint32Array(
-      pixels.buffer || new Uint8Array(pixels).buffer,
-    );
-    let i = 0;
-    let c = 0;
-    let luma = 0;
+    const gray = new Uint8Array(len);
+    // copy array-likes and views with an offset into a fresh buffer
+    const bytes =
+      pixels.buffer && pixels.byteOffset === 0
+        ? pixels
+        : new Uint8Array(pixels);
+    const data32 = new Uint32Array(bytes.buffer, 0, len);
+    const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
-    while (i < len) {
-      // Entire pixel in little-endian order (ABGR on little-endian systems)
-      c = data32[i];
-
-      // Using the more up-to-date REC/BT.709 approximate weights for luma: [0.2126, 0.7152, 0.0722].
-      //   luma = ((c>>>16 & 0xff) * 0.2126 + (c>>>8 & 0xff) * 0.7152 + (c & 0xff) * 0.0722 + 0.5)|0;
-      // But I'm using scaled integers here for speed (x 0xffff). This can be improved further using 2^n
-      //   values close to the factors, allowing shift operations (e.g. 4732 -> 4096 => .. (c&0xff) << 12 .. etc.)
-      //   if high accuracy is not required (luma is already a visual approximation):
-      luma =
-        (((c >>> 16) & 0xff) * 13933 +
-          ((c >>> 8) & 0xff) * 46871 +
-          (c & 0xff) * 4732) >>>
-        16;
-      gray[i++] = fillRGBA ? (luma * 0x10101) | (c & 0xff000000) : luma;
+    for (let i = 0; i < len; ++i) {
+      // whole pixel: 0xAABBGGRR on little-endian, 0xRRGGBBAA on big-endian
+      const c = data32[i];
+      const red = littleEndian ? c & 0xff : c >>> 24;
+      const green = littleEndian ? (c >>> 8) & 0xff : (c >>> 16) & 0xff;
+      const blue = littleEndian ? (c >>> 16) & 0xff : (c >>> 8) & 0xff;
+      // REC/BT.709 luma weights [0.2126, 0.7152, 0.0722] scaled by 2^16
+      gray[i] = (red * 13933 + green * 46871 + blue * 4732) >>> 16;
     }
 
-    // Consolidate array view to byte component format independent of source view
-    return new Uint8ClampedArray(gray.buffer);
+    return gray;
   }
 
   return detect;
@@ -355,27 +354,59 @@ function createDetector(cascade, options) {
 /**
  * Creates a detector function using a Web Worker for asynchronous face detection.
  *
- * @param {number[]} cascade Classification cascade data.
+ * @param {ArrayBuffer|ArrayLike<number>} cascade Classification cascade data.
  * @param {Object} [options] Algorithm options.
- * @returns {function} Asynchronous detector function.
+ * @returns {function} Asynchronous detector function with a `terminate()` method.
  */
-export default function PicoFace(cascade, options) {
+export default function PicoFace(cascade, options = {}) {
+  // validate the cascade and options synchronously, before starting the worker
+  createDetector(cascade, options);
   // create worker
   const fnString = `(function(){${createDetector.toString()};var detect=${
     createDetector.name
   }([${new Int8Array(cascade).toString()}],${JSON.stringify(
-    options || {},
-  )});onmessage=function(e){postMessage(detect(e.data));};})();`;
+    options,
+  )});onmessage=function(e){var res;try{res={dets:detect(e.data)};}catch(err){res={error:String(err&&err.message||err)};}postMessage(res);};})();`;
   const workerBlob = new Blob([fnString], {
     type: "application/javascript",
   });
   const workerBlobURL = URL.createObjectURL(workerBlob);
   const worker = new Worker(workerBlobURL);
+  // the worker handles messages in order, so replies match a FIFO queue
+  let pending = [];
+  function rejectAll(err) {
+    const list = pending;
+    pending = [];
+    list.forEach((p) => p.reject(err));
+  }
+  worker.onmessage = (e) => {
+    const p = pending.shift();
+    if (!p) return;
+    if (e.data.error) p.reject(new Error(e.data.error));
+    else p.resolve(e.data.dets);
+  };
+  worker.onerror = (e) => {
+    e.preventDefault();
+    rejectAll(new Error(e.message || "Worker error"));
+  };
+  let terminated = false;
   // send data
-  return function (data) {
-    return new Promise((resolve) => {
-      worker.onmessage = (e) => resolve(e.data);
+  function detect(data) {
+    if (terminated) {
+      return Promise.reject(new Error("Detector has been terminated"));
+    }
+    return new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
       worker.postMessage(data);
     });
+  }
+  // stop the worker and release its resources
+  detect.terminate = function () {
+    if (terminated) return;
+    terminated = true;
+    worker.terminate();
+    URL.revokeObjectURL(workerBlobURL);
+    rejectAll(new Error("Detector has been terminated"));
   };
+  return detect;
 }
