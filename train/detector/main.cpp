@@ -1,4 +1,6 @@
 #include <dirent.h>
+#include <cmath>
+#include <cstdlib>
 #include <string>
 #include <iostream>
 #include <opencv2/highgui.hpp>
@@ -52,7 +54,8 @@ int main(int argc, char *argv[])
         std::cout << "Usage: detector <path> [threshold]" << std::endl;
         return 1;
     }
-    char *path = argv[1];
+    string path = argv[1];
+    if (!path.empty() && path.back() != '/') path += '/';
     float threshold = 0.87;
     if (argc > 2) {
         threshold = atof(argv[2]);
@@ -65,12 +68,17 @@ int main(int argc, char *argv[])
     DIR *dir;
     dirent *pdir;
     int n;
-    dir = opendir(path);
+    dir = opendir(path.c_str());
+    if (dir == NULL) {
+        std::cerr << "Cannot open directory: " << path << std::endl;
+        return 1;
+    }
     while((pdir = readdir(dir)) != NULL)
     {
         if (pdir->d_type != DT_REG) continue;
-        string fp = string(path) + pdir->d_name;
+        string fp = path + pdir->d_name;
         image = imread(fp);
+        if (image.empty()) continue;
         n = dnnFaceDetect(net, image, roi, threshold);
         if (n == 1) {
             std::cout << int(roi.x+roi.width/2);

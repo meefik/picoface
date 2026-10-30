@@ -34,7 +34,7 @@ def write_rid(im):
         for x in range(0, w):
             tmp[y*w + x] = im[y, x]
 
-    pixels = struct.pack('%sB' % w*h, *tmp)
+    pixels = struct.pack('%dB' % (w*h), *tmp)
 
     sys.stdout.buffer.write(hw)
     sys.stdout.buffer.write(pixels)

@@ -65,7 +65,7 @@ Make labels.csv:
 cat faces.csv backgrounds.csv >labels.csv
 ```
 
-You can use the image annotation tool: http://localhost:3000/train/annotation.html
+You can use the image annotation tool: run `npm run dev` in the project root and open http://localhost:8000/train/annotation.html
 
 Prepare positive training samples and background images:
 
