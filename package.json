@@ -1,8 +1,8 @@
 {
   "name": "picoface",
-  "version": "3.0.2",
+  "version": "3.1.0",
   "description": "A small JavaScript library for detecting faces using the PICO algorithm",
-  "author": "Anton Skshidlevsky <meefik@gmail.com>",
+  "author": "Anton Skshidlevsky <anton@meefik.dev>",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -13,19 +13,27 @@
     "pico"
   ],
   "type": "module",
-  "main": "src/index.js",
+  "main": "dist/picoface.esm.js",
   "types": "types/index.d.ts",
   "module": "dist/picoface.esm.js",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./dist/picoface.esm.js"
+    }
+  },
   "unpkg": "dist/picoface.umd.js",
   "files": [
-    "dist"
+    "dist",
+    "types"
   ],
   "scripts": {
     "build": "rollup -c",
+    "prepublishOnly": "npm run build",
     "dev": "npx @web/dev-server --watch --open /demo/"
   },
   "devDependencies": {
-    "@rollup/plugin-terser": "^1.0.0",
-    "rollup": "^4.62.0"
+    "@rollup/plugin-terser": "^1.0.2",
+    "rollup": "^4.66.0"
   }
 }
